@@ -1,3 +1,2 @@
-# Market Monitor
-Android financial market widget. No account or trading permissions required.
-Manual refresh, home widget 30-minute requested updates, 60-second foreground polling. Public data endpoints may be delayed, change or fail. Missing quotes are never fabricated. Debug APK for testing only.
+# Market Monitor v0.2
+17 market indicators, night futures browser link, fallback sources, daily rates clearly labelled. Widget refresh requested every 30 minutes; app foreground every 30 seconds. Debug APK: test only. Debug signing key may differ between CI runs; uninstall older test version if Android rejects update. No personal account or trading data. Public quote endpoints may fail or be delayed. Orange reference thresholds: US10Y >=5%, VIX >=30, HY spread >=5%; not a validated risk model.
