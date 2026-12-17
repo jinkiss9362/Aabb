@@ -1,2 +1,4 @@
-# Market Monitor v0.3
+# Market Monitor v0.3.1
 17 indicators and one-line investment RSS news. Personal use only. Sources: Yonhap public RSS and Federal Reserve monetary policy RSS. Keyword-based urgency candidates, not verified breaking-news classification. No push server. Persisted JobScheduler requests 15-minute background work while widget exists, subject to network/Doze/OS policy; foreground 30s; manual refresh. Optional notification permission and explicit in-app toggle; no old-news alert on first successful check. Prior quote/news data marked on failure. Debug APK may require reinstall due to signing key changes. No personal account data.
+
+Daily data patch: Treasury monthly feed first for 2Y and same-date 10Y-2Y spread, FRED fallback. HY OAS uses FRED CSV then public table, no ETF substitute. Daily observations older than ten days rejected. Tighter widget layout. Device validation pending.

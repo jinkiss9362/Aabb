@@ -24,7 +24,8 @@ static Quote from(String str){try{JSONObject j=new JSONObject(str);return new Qu
 static SharedPreferences prefs(Context c){return c.getSharedPreferences("quotes",Context.MODE_PRIVATE);}
 static Quote cached(Context c,int i){return Quote.from(prefs(c).getString("q"+i,""));}
 static String stamp(long seconds){if(seconds<=0)return "시각 미제공";return DateTimeFormatter.ofPattern("MM/dd HH:mm",Locale.KOREA).format(Instant.ofEpochSecond(seconds).atZone(KST));}
-static String text(String url) throws Exception {HttpURLConnection conn=(HttpURLConnection)new URL(url).openConnection();conn.setConnectTimeout(1800);conn.setReadTimeout(1800);conn.setRequestProperty("User-Agent","Mozilla/5.0 MarketMonitor/0.3");conn.setRequestProperty("Accept","application/json,text/csv,*/*");try{if(conn.getResponseCode()!=200)throw new IOException("HTTP "+conn.getResponseCode());try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1){out.write(buf,0,n);if(out.size()>1500000)throw new IOException("response too large");}return out.toString("UTF-8");}}finally{conn.disconnect();}}
+static String text(String url) throws Exception {return text(url,1800);}
+static String text(String url,int timeout) throws Exception {HttpURLConnection conn=(HttpURLConnection)new URL(url).openConnection();conn.setConnectTimeout(timeout);conn.setReadTimeout(timeout);conn.setRequestProperty("User-Agent","Mozilla/5.0 MarketMonitor/0.3.1");conn.setRequestProperty("Accept","application/json,text/csv,*/*");try{if(conn.getResponseCode()!=200)throw new IOException("HTTP "+conn.getResponseCode());try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1){out.write(buf,0,n);if(out.size()>1500000)throw new IOException("response too large");}return out.toString("UTF-8");}}finally{conn.disconnect();}}
 static Quote naver(String code)throws Exception {
 JSONObject j=new JSONObject(text("https://m.stock.naver.com/api/index/"+code+"/basic"));
 double v=number(j.optString("closePrice")),c=number(j.optString("fluctuationsRatio"));
@@ -37,25 +38,41 @@ String start=LocalDate.now(KST).minusDays(40).toString();
 String csv=text("https://fred.stlouisfed.org/graph/fredgraph.csv?id="+symbol+"&cosd="+start);
 double last=Double.NaN,prev=Double.NaN;String date="";
 for(String line:csv.split("\\r?\\n")){String[] p=line.replace("\"","").split(",");if(p.length<2||!p[0].matches("\\d{4}-\\d{2}-\\d{2}"))continue;double v=number(p[1]);if(Double.isFinite(v)){prev=last;last=v;date=p[0];}}
-if(!Double.isFinite(last))throw new IOException("FRED missing");
+if(!Double.isFinite(last)||LocalDate.parse(date).isBefore(LocalDate.now(KST).minusDays(10)))throw new IOException("FRED missing or stale");
 return new Quote(last,Double.isFinite(prev)?(bp?(last-prev)*100:(last/prev-1)*100):Double.NaN,date,"FRED·일간",false);
 }
-static Quote treasury2()throws Exception{
-String year=Integer.toString(LocalDate.now(KST).getYear());
-String xml=text("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value="+year);
-java.util.regex.Matcher m=java.util.regex.Pattern.compile("<m:properties>(.*?)</m:properties>",java.util.regex.Pattern.DOTALL).matcher(xml);
+static Quote dailyQuote(TreeMap<String,Double> rates,String source)throws IOException{
+if(rates.isEmpty())throw new IOException("daily data missing");
+Map.Entry<String,Double> last=rates.lastEntry(),prev=rates.lowerEntry(last.getKey());
+LocalDate d=LocalDate.parse(last.getKey()); LocalDate now=LocalDate.now(KST);
+if(d.isBefore(now.minusDays(10))||d.isAfter(now))throw new IOException("daily data stale");
+return new Quote(last.getValue(),prev==null?Double.NaN:(last.getValue()-prev.getValue())*100,last.getKey(),source,false);
+}
+static Quote fredTable(String symbol)throws Exception {
+String html=text("https://fred.stlouisfed.org/data/"+symbol,2700);
+String plain=html.replaceAll("(?is)<script\\b[^>]*>.*?</script>|<style\\b[^>]*>.*?</style>"," ").replaceAll("(?s)<[^>]+>"," ").replace("&nbsp;"," ").replace("&#160;"," ").replace("&minus;","-");
+java.util.regex.Matcher matcher=java.util.regex.Pattern.compile("(\\d{4}-\\d{2}-\\d{2})\\s+(-?\\d+(?:\\.\\d+)?)(?![\\d.-])").matcher(plain);
 TreeMap<String,Double> rates=new TreeMap<>();
-while(m.find()){String row=m.group(1);java.util.regex.Matcher d=java.util.regex.Pattern.compile("<d:NEW_DATE[^>]*>(\\d{4}-\\d{2}-\\d{2})").matcher(row);java.util.regex.Matcher v=java.util.regex.Pattern.compile("<d:BC_2YEAR[^>]*>([^<]+)").matcher(row);if(d.find()&&v.find()){double rate=number(v.group(1));if(Double.isFinite(rate))rates.put(d.group(1),rate);}}
-if(rates.isEmpty())throw new IOException("Treasury missing");Map.Entry<String,Double> last=rates.lastEntry(),prev=rates.lowerEntry(last.getKey());
-return checked(last.getValue(),prev==null?Double.NaN:(last.getValue()-prev.getValue())*100,last.getKey(),"Treasury·일간");
+while(matcher.find()){double v=number(matcher.group(2));if(Double.isFinite(v)&&v>=0&&v<100)rates.put(matcher.group(1),v);}
+return dailyQuote(rates,"FRED·일간");
+}
+static Quote treasury(int index)throws Exception{
+LocalDate now=LocalDate.now(KST);
+String month=DateTimeFormatter.ofPattern("yyyyMM").format(now);
+String url="https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value";
+String xml=text(url+(now.getDayOfMonth()<7?"="+now.getYear():"_month="+month),2700);
+java.util.regex.Matcher m=java.util.regex.Pattern.compile("<m:properties(?:\\s[^>]*)?>(.*?)</m:properties>",java.util.regex.Pattern.DOTALL).matcher(xml);
+TreeMap<String,Double> rates=new TreeMap<>();
+while(m.find()){String row=m.group(1);java.util.regex.Matcher d=java.util.regex.Pattern.compile("<d:NEW_DATE[^>]*>(\\d{4}-\\d{2}-\\d{2})").matcher(row);java.util.regex.Matcher v2=java.util.regex.Pattern.compile("<d:BC_2YEAR[^>]*>([^<]+)").matcher(row);java.util.regex.Matcher v10=java.util.regex.Pattern.compile("<d:BC_10YEAR[^>]*>([^<]+)").matcher(row);if(d.find()&&v2.find()){double a=number(v2.group(1));double b=v10.find()?number(v10.group(1)):Double.NaN;double value=index==4?a:b-a;if(Double.isFinite(value)&&Double.isFinite(a)&&a>0&&(index==4||b>0))rates.put(d.group(1),value);}}
+return dailyQuote(rates,"Treasury·일간");
 }
 static Quote yahoo(int i,String host)throws Exception {
 String symbol=URLEncoder.encode(SYMBOLS[i],"UTF-8");JSONObject root=new JSONObject(text("https://"+host+".finance.yahoo.com/v8/finance/chart/"+symbol+"?range=1d&interval=5m"));JSONObject m=root.getJSONObject("chart").getJSONArray("result").getJSONObject(0).getJSONObject("meta");if(!SYMBOLS[i].equalsIgnoreCase(m.optString("symbol")))throw new IOException("symbol mismatch");double v=m.optDouble("regularMarketPrice",Double.NaN),p=m.optDouble("chartPreviousClose",m.optDouble("previousClose",Double.NaN));return checked(v,Double.isFinite(p)&&p!=0?(i==3?(v-p)*100:(v/p-1)*100):Double.NaN,stamp(m.optLong("regularMarketTime")),"Yahoo");
 }
 static Quote fetch(int i)throws Exception {
 if(i==0||i==11||i==12)return naver(SYMBOLS[i]);
-if(i==4){try{return fred("DGS2",true);}catch(Exception e){return treasury2();}}
-if(i==15||i==16)return fred(SYMBOLS[i],true);
+if(i==4||i==16){try{return treasury(i);}catch(Exception e){return fred(SYMBOLS[i],true);}}
+if(i==15){try{return fred(SYMBOLS[i],true);}catch(Exception e){return fredTable(SYMBOLS[i]);}}
 try{return yahoo(i,"query1");}catch(Exception e){try{return yahoo(i,"query2");}catch(Exception e2){if(i==5)return fred("DEXKOUS",false);if(i==3)return fred("DGS10",true);throw e2;}}
 }
 static double number(String s){try{return Double.parseDouble(s.replace(",","").replace("%","").replace("−","-").trim());}catch(Exception e){return Double.NaN;}}
